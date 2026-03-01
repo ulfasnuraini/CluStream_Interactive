@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>CluStream: Radius Threshold Visual</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; display: flex; flex-direction: column; align-items: center; background: #f8f9fa; }
+        .controls { padding: 20px; background: white; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); margin-bottom: 20px; display: flex; gap: 15px; align-items: center; flex-wrap: wrap;}
+        canvas { background: white; border-radius: 8px; border: 2px solid #eee; cursor: crosshair; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
+        button { padding: 10px 20px; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; transition: 0.2s; }
+        .btn-stream { background: #6c5ce7; color: white; }
+        .btn-macro { background: #00b894; color: white; }
+        .btn-reset { background: #ff7675; color: white; }
+        button:hover { opacity: 0.8; transform: translateY(-1px); }
+        input[type=number] { padding: 8px; width: 60px; border: 1px solid #ddd; border-radius: 4px; }
+        .legend { margin-top: 10px; font-size: 14px; color: #333; background: #eee; padding: 10px; border-radius: 5px; width: 880px;}
+    </style>
+</head>
+<body>
+    <h2>CluStream</h2>
+    
+    <div class="controls">
+        <button class="btn-stream" onclick="toggleAuto()">Start/Stop Stream</button>
+        <label>K:</label>
+        <input type="number" id="kInput" value="3" min="1" max="10">
+        <label>Radius Threshold (px):</label>
+        <input type="number" id="thresholdInput" value="50" min="10" max="200">
+        <button class="btn-macro" onclick="runMacro()">Run Macro-KMeans</button>
+        <button class="btn-reset" onclick="reset()">Reset</button>
+    </div>
+
+    <canvas id="mainCanvas" width="900" height="500"></canvas>
+    <div id="calcLegend" class="legend">Calculation data will appear here...</div>
+
+<script>
+const canvas = document.getElementById('mainCanvas');
+const ctx = canvas.getContext('2d');
+let microClusters = [];
+let macroClusters = [];
+let isRunning = false;
+let timer;
+
+class MicroCluster {
+    constructor(x, y) {
+        this.n = 1; this.lsX = x; this.lsY = y;
+        this.ssX = x*x; this.ssY = y*y;
+        this.color = `hsl(${Math.random() * 360}, 60%, 70%)`;
+    }
+    getCenter() { return { x: this.lsX / this.n, y: this.lsY / this.n }; }
+    // Radius formula: sqrt( (SS/n) - (LS/n)^2 )
+    getRadius() { return Math.sqrt(Math.max(0, (this.ssX/this.n) - (this.lsX/this.n)**2) + Math.max(0, (this.ssY/this.n) - (this.lsY/this.n)**2)) + 5; }
+    update(x, y) { this.n++; this.lsX += x; this.lsY += y; this.ssX += x*x; this.ssY += y*y; }
+}
+
+function addPoint(x, y) {
+    let best = null, minDist = Infinity;
+    let threshold = parseInt(document.getElementById('thresholdInput').value);
+    
+    microClusters.forEach(mc => {
+        const c = mc.getCenter();
+        const d = Math.sqrt((x-c.x)**2 + (y-c.y)**2);
+        if (d < minDist) { minDist = d; best = mc; }
+    });
+    
+    // LOGIKA THRESHOLD: Jika jarak < threshold, update cluster
+    if (best && minDist < threshold) best.update(x, y);
+    else microClusters.push(new MicroCluster(x, y));
+    draw();
+    updateLegend();
+}
+
+canvas.addEventListener('mousedown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    addPoint(e.clientX - rect.left, e.clientY - rect.top);
+});
+
+function updateLegend() {
+    let totalPoints = microClusters.reduce((sum, mc) => sum + mc.n, 0);
+    let calcText = `<b>Status:</b> ${microClusters.length} Micro-clusters | ${totalPoints} Total Points`;
+    document.getElementById('calcLegend').innerHTML = calcText;
+}
+
+function runMacro() {
+    let k = parseInt(document.getElementById('kInput').value);
+    if (microClusters.length < k) return;
+    
+    let centers = microClusters.slice(0, k).map(mc => mc.getCenter());
+    
+    for (let iter = 0; iter < 15; iter++) {
+        let groups = Array.from({length: k}, () => []);
+        microClusters.forEach(mc => {
+            const c = mc.getCenter();
+            let bestK = 0, minDist = Infinity;
+            centers.forEach((cen, i) => {
+                const d = Math.sqrt((c.x-cen.x)**2 + (c.y-cen.y)**2);
+                if (d < minDist) { minDist = d; bestK = i; }
+            });
+            groups[bestK].push(mc);
+        });
+        
+        centers = groups.map(g => {
+            if (g.length === 0) return {x: Math.random()*900, y: Math.random()*500};
+            let tx = g.reduce((sum, m) => sum + m.getCenter().x, 0);
+            let ty = g.reduce((sum, m) => sum + m.getCenter().y, 0);
+            return { x: tx / g.length, y: ty / g.length };
+        });
+        macroClusters = groups.map((g, i) => ({ center: centers[i], members: g }));
+    }
+    draw();
+}
+
+function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    let threshold = parseInt(document.getElementById('thresholdInput').value);
+    
+    // Draw Macro Clusters
+    macroClusters.forEach(macro => {
+        if (macro.members.length === 0) return;
+        let maxDist = 0;
+        macro.members.forEach(m => {
+            const d = Math.sqrt((m.getCenter().x - macro.center.x)**2 + (m.getCenter().y - macro.center.y)**2);
+            maxDist = Math.max(maxDist, d + m.getRadius());
+        });
+        ctx.beginPath();
+        ctx.arc(macro.center.x, macro.center.y, maxDist + 10, 0, Math.PI*2);
+        ctx.fillStyle = "rgba(108, 92, 231, 0.05)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(108, 92, 231, 0.5)";
+        ctx.setLineDash([5, 5]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        
+        ctx.beginPath();
+        ctx.arc(macro.center.x, macro.center.y, 6, 0, Math.PI*2);
+        ctx.fillStyle = "#000";
+        ctx.fill();
+    });
+
+    // Draw Micro Clusters
+    microClusters.forEach(mc => {
+        const c = mc.getCenter();
+        const r = mc.getRadius();
+        
+        // --- TAMBAHAN: Garis Putus-putus Threshold ---
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, threshold, 0, Math.PI*2);
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.2)";
+        ctx.setLineDash([3, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // ---------------------------------------------
+
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, r, 0, Math.PI*2);
+        ctx.fillStyle = mc.color;
+        ctx.fill();
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        
+        ctx.fillStyle = "#000";
+        ctx.font = "10px Arial";
+        ctx.fillText(mc.n, c.x-4, c.y+3);
+    });
+}
+
+function toggleAuto() {
+    isRunning = !isRunning;
+    if (isRunning) {
+        timer = setInterval(() => {
+            const rx = Math.random() * 900, ry = Math.random() * 500;
+            for(let i=0; i<3; i++) addPoint(rx + (Math.random()-0.5)*50, ry + (Math.random()-0.5)*50);
+        }, 100);
+    } else clearInterval(timer);
+}
+
+function reset() { 
+    microClusters = []; macroClusters = []; 
+    document.getElementById('calcLegend').innerHTML = "Calculation data will appear here...";
+    draw(); 
+}
+</script>
+</body>
+</html>
